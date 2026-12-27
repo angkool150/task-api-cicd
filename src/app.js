@@ -17,7 +17,7 @@ function createApp({ store = new TaskStore(config.dataFile) } = {}) {
 
   app.get('/', (_req, res) => {
     res.status(200).json({
-      name: 'Task Management API',
+      name: 'Task Management API (Live Demo)',
       version: config.version,
       docs: '/docs',
       openapi: '/openapi.json',
