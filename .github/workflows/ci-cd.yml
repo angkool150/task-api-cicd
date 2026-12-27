@@ -1,0 +1,126 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - 'feature/*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ci:
+    name: Build, Test & Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build API
+        run: npm run build
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Package deployable artifact
+        run: cd dist && zip -r ../task-api-dist.zip .
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: task-api-dist
+          path: task-api-dist.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  cd:
+    name: Deploy to Render & Verify
+    needs: ci
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Download verified artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: task-api-dist
+
+      - name: Inspect artifact
+        run: ls -lh task-api-dist.zip
+
+      - name: Trigger Render deployment
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+          RENDER_HEALTH_URL: ${{ secrets.RENDER_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ] || [ -z "$RENDER_HEALTH_URL" ]; then
+            echo "::error::Missing repository secrets. Set RENDER_DEPLOY_HOOK_URL and RENDER_HEALTH_URL in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          case "$RENDER_HEALTH_URL" in
+            https://*|http://*) ;;
+            *)
+              echo "::error::RENDER_HEALTH_URL must start with https:// or http://"
+              exit 1
+              ;;
+          esac
+          curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL" > /dev/null
+          echo "Render deploy hook triggered for commit $GITHUB_SHA"
+
+      - name: Verify live health check
+        env:
+          RENDER_HEALTH_URL: ${{ secrets.RENDER_HEALTH_URL }}
+        run: |
+          set -euo pipefail
+          MAX_ATTEMPTS=30
+          SLEEP_SECONDS=10
+
+          for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
+            HTTP_CODE=$(curl -sS -m 15 -o /tmp/health.json -w "%{http_code}" "$RENDER_HEALTH_URL" || echo "000")
+            if [ "$HTTP_CODE" = "200" ]; then
+              STATUS=$(jq -r '.status // empty' /tmp/health.json 2>/dev/null || echo "")
+              LIVE_COMMIT=$(jq -r '.commit // empty' /tmp/health.json 2>/dev/null || echo "")
+              if [ "$STATUS" = "ok" ]; then
+                if [ -z "$LIVE_COMMIT" ]; then
+                  echo "::warning::Health response has no commit SHA; accepting HTTP 200 status=ok."
+                  cat /tmp/health.json
+                  exit 0
+                elif [ "$LIVE_COMMIT" = "$GITHUB_SHA" ]; then
+                  echo "Health check passed for commit $LIVE_COMMIT on attempt $attempt."
+                  cat /tmp/health.json
+                  exit 0
+                else
+                  echo "Attempt $attempt/$MAX_ATTEMPTS: live commit is $LIVE_COMMIT, waiting for $GITHUB_SHA..."
+                fi
+              else
+                echo "Attempt $attempt/$MAX_ATTEMPTS: unexpected health status '$STATUS'."
+              fi
+            else
+              echo "Attempt $attempt/$MAX_ATTEMPTS: HTTP $HTTP_CODE, retrying in ${SLEEP_SECONDS}s..."
+            fi
+            sleep "$SLEEP_SECONDS"
+          done
+
+          echo "::error::Post-deployment health check failed after $((MAX_ATTEMPTS * SLEEP_SECONDS))s."
+          exit 1

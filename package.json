@@ -1,0 +1,23 @@
+{
+  "name": "task-api-cicd",
+  "version": "1.0.0",
+  "description": "RESTful Task/To-Do API with OpenAPI docs, automated tests, and GitHub Actions to Render CI/CD pipeline.",
+  "main": "src/server.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "build": "node scripts/build.js",
+    "test": "node --test tests/**/*.test.js",
+    "test:unit": "node --test tests/unit/*.test.js",
+    "test:integration": "node --test tests/integration/*.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^17.2.2",
+    "express": "^5.1.0",
+    "swagger-ui-express": "^5.0.1"
+  }
+}

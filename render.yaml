@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: task-api-cicd
+    runtime: node
+    plan: free
+    # Keep auto-deploys off so GitHub Actions gates every deployment on passing tests.
+    autoDeployTrigger: off
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: DATA_FILE
+        value: ./data/tasks.json
